@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>온라인 그림판 (Online Drawing Tool)</title>
+<style>
+/* 캔버스 컨트롤 영역 스타일링 (선택 사항) */
+.controls {
+    margin-bottom: 10px;
+    padding: 10px;
+    border: 1px solid #ccc;
+    background-color: #f9f9f9;
+    border-radius: 5px;
+    display: inline-block;
+}
+</style>
+</head>
+<body onload="init()">
+<h3>마우스 좌클릭 그리기, 마우스 우클릭 지우기, Ctrl + 좌클릭으로 직선 그리기, Ctrl + 우클릭으로 전부 지우기 </h3>
+<p>
+    <strong>Shift + &lt; (쉼표)</strong>: 실행 취소 (Undo) | 
+    <strong>Shift + &gt; (마침표)</strong>: 다시 실행 (Redo)
+</p>
+<hr>
+
+<div class="controls">
+    <label for="colorPicker">🎨 그리기 색상: </label>
+    <input type="color" id="colorPicker" value="#000000"> 
+    &nbsp;&nbsp;&nbsp;
+    <label for="lineWidthRange">굵기: </label>
+    <input type="range" id="lineWidthRange" min="1" max="50" value="2">
+    <span id="currentLineWidth">2</span>px
+    &nbsp;&nbsp;&nbsp;
+    <button onclick="downloadCanvas()">🖼️ 그림 저장 (PNG)</button>
+</div>
+<br>
+
+<canvas id="myCanvas" style="background-color:aliceblue; border: 1px solid #ccc;" width="2000" height="1500"></canvas>
+
+<script>
+let canvas, context;
+const DEFAULT_LINE_WIDTH = 2;
+const DRAW_COLOR = "black"; 
+const BACKGROUND_COLOR = "aliceblue"; // ⭐ 배경색 상수 정의
+const ERASE_COLOR = BACKGROUND_COLOR; // 지우개 색상을 배경색과 일치시킵니다.
+const ERASE_LINE_WIDTH = 50; 
+
+let startX = 0, startY = 0; 
+let drawing = false; 
+let isErasing = false; 
+let isDrawingLine = false; 
+
+// 컨트롤 요소 변수
+let colorPicker, lineWidthRange, currentLineWidthSpan;
+
+// === Undo/Redo 관련 변수 ===
+let history = []; 
+let historyPointer = -1; 
+const MAX_HISTORY_SIZE = 30; 
+
+
+function init() {
+    canvas = document.getElementById("myCanvas");
+    context = canvas.getContext("2d");
+    
+    // 컨트롤 요소 DOM 객체 가져오기
+    colorPicker = document.getElementById("colorPicker");
+    lineWidthRange = document.getElementById("lineWidthRange");
+    currentLineWidthSpan = document.getElementById("currentLineWidth");
+
+    // ⭐ 캔버스 배경을 BACKGROUND_COLOR로 채웁니다.
+    // 이 작업이 toDataURL에 배경색을 포함시킵니다.
+    context.fillStyle = BACKGROUND_COLOR;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    // ⭐
+
+    // 그리기 초기 설정
+    context.lineWidth = DEFAULT_LINE_WIDTH;
+    context.strokeStyle = colorPicker.value; 
+    context.fillStyle = colorPicker.value; // 직선 그리기 시작점의 점 색상 
+    
+    // 굵은 선을 부드럽게 처리
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    
+
+    // 마우스 이벤트 리스너
+    canvas.addEventListener("mousemove", function (e) { move(e) }, false);
+    canvas.addEventListener("mousedown", function (e) { down(e) }, false);
+    canvas.addEventListener("mouseup", function (e) { up(e) }, false);
+    canvas.addEventListener("mouseout", function (e) { out(e) }, false);
+    
+    // 우클릭 메뉴 방지
+    canvas.addEventListener("contextmenu", function(e) { 
+        e.preventDefault(); 
+    }, false);
+    
+    // 키보드 이벤트 리스너 (Undo/Redo)
+    document.addEventListener("keydown", function(e) { handleKeydown(e) }, false);
+
+    // 설정 변경 이벤트 리스너
+    lineWidthRange.addEventListener("input", function() {
+        currentLineWidthSpan.textContent = this.value;
+        if (!isErasing) {
+            context.lineWidth = this.value;
+        }
+    });
+
+    colorPicker.addEventListener("input", function() {
+        if (!isErasing) {
+            context.strokeStyle = this.value;
+            context.fillStyle = this.value; 
+        }
+    });
+    
+    // 캔버스 초기 상태 저장
+    saveState(); 
+}
+
+
+// === [Undo/Redo 관련 함수] ===
+function saveState() {
+    if (historyPointer < history.length - 1) {
+        history = history.slice(0, historyPointer + 1);
+    }
+    const dataURL = canvas.toDataURL();
+    history.push(dataURL);
+    historyPointer++;
+    if (history.length > MAX_HISTORY_SIZE) {
+        history.shift();
+        historyPointer--;
+    }
+}
+
+function restoreState() {
+    if (historyPointer >= 0 && historyPointer < history.length) {
+        const img = new Image();
+        img.onload = function() {
+            context.clearRect(0, 0, canvas.width, canvas.height); 
+            context.drawImage(img, 0, 0); 
+        };
+        img.src = history[historyPointer];
+    }
+}
+
+function handleKeydown(e) {
+    // Shift + < (쉼표, keyCode 188) : Undo
+    if (e.shiftKey && e.keyCode === 188) { 
+        e.preventDefault(); 
+        if (historyPointer > 0) {
+            historyPointer--;
+            restoreState();
+        }
+    } 
+    // Shift + > (마침표, keyCode 190) : Redo
+    else if (e.shiftKey && e.keyCode === 190) { 
+        e.preventDefault();
+        if (historyPointer < history.length - 1) {
+            historyPointer++;
+            restoreState();
+        }
+    }
+}
+// =============================
+
+
+function clearCanvas() {
+    // 캔버스를 투명하게 지웁니다.
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // ⭐ 배경색으로 다시 채웁니다.
+    context.fillStyle = BACKGROUND_COLOR;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    
+    // 그리기 설정을 복원합니다.
+    context.fillStyle = colorPicker.value; 
+
+    saveState(); 
+}
+
+function draw(curX, curY) { 
+    context.beginPath();
+    context.moveTo(startX, startY);
+    context.lineTo(curX, curY);
+    context.stroke();
+}
+
+function down(e) { 
+    startX = e.offsetX; startY = e.offsetY;
+    
+    // Ctrl + 우클릭 (전체 지우기)
+    if (e.ctrlKey && e.button === 2) {
+        clearCanvas();
+        drawing = false;
+        return;
+    }
+    
+    // Ctrl + 좌클릭 (직선 그리기 시작)
+    if (e.ctrlKey && e.button === 0) {
+        isDrawingLine = true;
+        // 선택된 색상과 굵기 적용
+        context.strokeStyle = colorPicker.value;
+        context.lineWidth = lineWidthRange.value; 
+        
+        context.beginPath();
+        context.arc(startX, startY, 2, 0, 2 * Math.PI);
+        context.fill(); 
+        return;
+    }
+
+    drawing = true;
+    
+    // 우클릭 (지우개)
+    if (e.button === 2) { 
+        isErasing = true;
+        context.strokeStyle = ERASE_COLOR;
+        context.lineWidth = ERASE_LINE_WIDTH; 
+    } else {
+        isErasing = false;
+        // 선택된 색상과 굵기 적용
+        context.strokeStyle = colorPicker.value;
+        context.lineWidth = lineWidthRange.value; 
+    }
+}
+
+function up(e) { 
+    let shouldSave = true; 
+    
+    if (isDrawingLine) {
+        draw(e.offsetX, e.offsetY);
+        isDrawingLine = false;
+    } else if (!drawing) {
+        shouldSave = false; 
+    }
+
+    drawing = false; 
+    isErasing = false; 
+    
+    // 마우스 버튼이 올라가면 그리기/지우기 모드를 해제하고,
+    // 현재 선택된 그리기 색상 및 굵기로 context를 복구
+    context.strokeStyle = colorPicker.value; 
+    context.lineWidth = lineWidthRange.value;
+
+    if (shouldSave) {
+        saveState(); 
+    }
+}
+
+function move(e) {
+    if (isDrawingLine) return;
+    if(!drawing) return; 
+    let curX = e.offsetX, curY = e.offsetY;
+    draw(curX, curY);  
+    startX = curX; startY = curY;
+}
+
+function out(e) { 
+    if (drawing) {
+        saveState();
+    }
+    drawing = false; 
+    isErasing = false; 
+    
+    // 캔버스 밖으로 나갈 때도 현재 선택된 그리기 색상 및 굵기로 context 복구
+    context.strokeStyle = colorPicker.value; 
+    context.lineWidth = lineWidthRange.value;
+}
+
+function downloadCanvas() {
+    const imageURL = canvas.toDataURL("image/png");
+
+    const link = document.createElement('a');
+    link.download = '온라인_그림판_' + new Date().getTime() + '.png';
+    link.href = imageURL;
+    
+    document.body.appendChild(link);
+    link.click();
+    
+    document.body.removeChild(link);
+}
+</script>
+</body>
+</html>
